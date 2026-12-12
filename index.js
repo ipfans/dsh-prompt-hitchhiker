@@ -20,9 +20,10 @@
  * before the first tool guidance (1000).
  *
  * The Client half talks to this module through the `/prompt-hitchhiker` route
- * family registered here. Every route answers only a trusted browser peer,
- * through the same `ctx.connection.requestRejection` fence the `/api` gateway
- * uses.
+ * family registered here. Every route answers only the owner's browser peer:
+ * from DSH 0.2.2-rc.2 on, the route requires authentication and its handler
+ * requires the owner Peer WebServer admitted; on older DSH, Connection fences
+ * the route through `ctx.connection.requestRejection`.
  *
  * Persistence is one JSON document under
  * `$DSH_HOME/storages/prompt-hitchhiker/config.json`, written atomically. It is
@@ -438,7 +439,10 @@ export function apply(ctx) {
     return {
       id: header.id,
       cwd: typeof header.cwd === 'string' ? header.cwd : undefined,
-      isSubagent: header.origin === 'subagent' || header.parentSession !== undefined,
+      // `origin` is the only subagent marker. A `parentSession` is also recorded
+      // for side conversations, rewind children, and historical ordinary forks,
+      // and those sessions are not subagents.
+      isSubagent: header.origin === 'subagent',
     }
   }
 
@@ -648,12 +652,27 @@ export function apply(ctx) {
     return snapshot()
   }
 
-  /** Dispatch one route request. */
-  const handle = async (req, res, pathname) => {
+  /**
+   * Whether one request may not use these routes.
+   *
+   * DSH 0.2.2-rc.2 moved route admission into WebServer: Connection stopped
+   * answering `requestRejection`, every route requires a live Peer unless it
+   * declares another `auth`, and the admitted Peer is the handler's third
+   * argument. These routes read and write the owner's library, so they stay
+   * `auth: 'required'` and only the owner Peer passes. An older DSH has no
+   * Peer to check and fences the route through Connection instead.
+   */
+  const refused = (req, peer) => {
     const connection = ctx.get('connection')
-    if (connection !== undefined
-      && typeof connection.requestRejection === 'function'
-      && connection.requestRejection(req) !== undefined) {
+    if (connection !== undefined && typeof connection.requestRejection === 'function') {
+      return connection.requestRejection(req) !== undefined
+    }
+    return peer?.principal?.kind !== 'owner'
+  }
+
+  /** Dispatch one route request. */
+  const handle = async (req, res, pathname, peer) => {
+    if (refused(req, peer)) {
       sendJson(res, 403, { ok: false, error: 'forbidden' })
       return
     }
@@ -708,10 +727,12 @@ export function apply(ctx) {
     child.effect(() => child.webServer.register({
       kind: 'prefix',
       path: ROUTE_ROOT,
-      handler: async (req, res) => {
+      // Ignored before DSH 0.2.2-rc.2, where routes carry no admission policy.
+      auth: 'required',
+      handler: async (req, res, peer) => {
         try {
           const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
-          await handle(req, res, pathname)
+          await handle(req, res, pathname, peer)
         } catch (error) {
           if (!res.headersSent) {
             sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : 'internal error' })
