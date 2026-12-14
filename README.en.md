@@ -50,7 +50,7 @@ dsh plugin install @ipfans/dsh-prompt-hitchhiker
 
 Or search for `dsh-prompt-hitchhiker` in Plugin Manager.
 
-Supported DSH versions: `>=0.2.1-rc.2 <=0.3.0-rc.1` (`engines.dsh`).
+Supported DSH versions: `>=0.2.1-rc.2 <=0.3.0-rc.2` (`engines.dsh`).
 
 ## License
 

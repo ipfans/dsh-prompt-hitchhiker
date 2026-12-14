@@ -50,7 +50,7 @@ dsh plugin install @ipfans/dsh-prompt-hitchhiker
 
 或在 Plugin Manager 里搜索 `dsh-prompt-hitchhiker`。
 
-支持的 DSH 版本：`>=0.2.1-rc.2 <=0.3.0-rc.1`（`engines.dsh`）。
+支持的 DSH 版本：`>=0.2.1-rc.2 <=0.3.0-rc.2`（`engines.dsh`）。
 
 ## 许可证
 
