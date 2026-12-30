@@ -529,16 +529,37 @@ export function apply(ctx) {
     description: skill.description,
   }))
 
+  /**
+   * Main directory of a workspace.
+   *
+   * Through DSH 0.3.0 the Workspace record names its directory in `path`.
+   * DSH 0.4.0 moves it into the workspace's default environment, so read the
+   * directory through the environment store there. Older DSH has no such
+   * store and keeps the direct field.
+   */
+  const workspaceDirectory = (registry, workspace) => {
+    if (typeof workspace.path === 'string') return workspace.path
+    try {
+      const environments = registry.environments
+      if (environments === undefined) return undefined
+      return environments.mainDirectory(workspace.defaultEnvironmentId)
+    } catch {
+      return undefined
+    }
+  }
+
   /** Workspace catalogue for the Client rule editor. */
   const listWorkspaces = () => {
     const registry = ctx.get('workspaceRegistry')
     if (registry === undefined) return []
     try {
-      return registry.list().map(workspace => ({
-        id: workspace.id,
-        path: workspace.path,
-        title: workspace.title,
-      }))
+      const workspaces = []
+      for (const workspace of registry.list()) {
+        const path = workspaceDirectory(registry, workspace)
+        if (typeof path !== 'string' || path === '') continue
+        workspaces.push({ id: workspace.id, path, title: workspace.title })
+      }
+      return workspaces
     } catch {
       return []
     }
