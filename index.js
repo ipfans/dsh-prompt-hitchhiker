@@ -82,7 +82,7 @@ function emptyConfig() {
   return {
     version: 1,
     templates: [ponytailTemplate()],
-    globalTemplateId: null,
+    globalTemplateIds: [],
     modelRules: [],
     workspaceRules: [],
     options: { applyToSubagents: true, showComposerHint: true, enablePonytailSkills: true },
@@ -99,6 +99,18 @@ function idOf(value) {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed === '' ? undefined : trimmed
+}
+
+/**
+ * Normalize a selection of template ids, accepting the pre-multi-select
+ * singular field as a fallback. The new array wins whenever it is present,
+ * including when it is empty.
+ */
+function idList(primary, legacy) {
+  const raw = Array.isArray(primary)
+    ? primary
+    : primary === undefined && legacy !== undefined ? [legacy] : []
+  return raw.map(idOf).filter(id => id !== undefined)
 }
 
 /** Normalize one template row. */
@@ -139,11 +151,10 @@ function normalizeWorkspaceRule(raw) {
   const path = idOf(raw.path)
   if (path === undefined) return undefined
   const mode = raw.mode === 'off' || raw.mode === 'template' ? raw.mode : 'global'
-  const templateId = idOf(raw.templateId)
   return {
     path,
     mode,
-    ...mode === 'template' && templateId !== undefined ? { templateId } : {},
+    ...mode === 'template' ? { templateIds: idList(raw.templateIds, raw.templateId) } : {},
   }
 }
 
@@ -162,18 +173,19 @@ function normalizeConfig(raw) {
       seen.add(template.id)
       return true
     })
-  const keep = value => (value !== undefined && seen.has(value) ? value : undefined)
+  const keepIds = values => [...new Set(values)].filter(value => seen.has(value))
   const modelRules = (Array.isArray(raw.modelRules) ? raw.modelRules : [])
     .map(normalizeModelRule)
     .filter(rule => rule !== undefined && seen.has(rule.templateId))
   const workspaceRules = (Array.isArray(raw.workspaceRules) ? raw.workspaceRules : [])
     .map(normalizeWorkspaceRule)
-    .filter(rule => rule !== undefined && (rule.mode !== 'template' || seen.has(rule.templateId)))
+    .filter(rule => rule !== undefined)
+    .map(rule => (rule.mode === 'template' ? { ...rule, templateIds: keepIds(rule.templateIds) } : rule))
   const options = typeof raw.options === 'object' && raw.options !== null ? raw.options : {}
   return {
     version: 1,
     templates,
-    globalTemplateId: keep(idOf(raw.globalTemplateId)) ?? null,
+    globalTemplateIds: keepIds(idList(raw.globalTemplateIds, raw.globalTemplateId)),
     modelRules,
     workspaceRules,
     options: {
@@ -211,6 +223,16 @@ function isPonytail(template) {
 function templateById(config, id) {
   if (typeof id !== 'string' || id === '') return undefined
   return config.templates.find(template => template.id === id)
+}
+
+/**
+ * The enabled templates among one selection, in library order so the injected
+ * text does not depend on the order the checkboxes were ticked.
+ */
+function selectedTemplates(config, ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return []
+  const chosen = new Set(ids)
+  return config.templates.filter(template => chosen.has(template.id) && template.enabled)
 }
 
 /** @returns whether one rule matches the given model route. */
@@ -268,36 +290,48 @@ function workspaceRuleFor(config, cwd) {
 }
 
 /**
- * Resolve the template that applies to one assembly.
+ * Resolve the templates that apply to one assembly.
  *
  * Precedence, most specific first: an explicit workspace rule (either `off`,
- * which stops everything, or a named template), then the first matching model
- * rule in declared order, then the global default. A workspace left on
- * `global` therefore still lets model rules apply.
+ * which stops everything, or a selected set of templates), then the first
+ * matching model rule in declared order, then the global default set. A
+ * workspace left on `global` therefore still lets model rules apply.
+ *
+ * Several templates at the same level are all kept, in library order; the
+ * caller joins their bodies. An explicit workspace template rule with no
+ * enabled templates selected falls through like a missing template did.
  * @param config - current document.
  * @param input - session directory, model route, and subagent marker.
- * @returns the winning template and the reason it won.
+ * @returns the winning templates and the reason they won.
  */
-function resolveTemplate(config, input) {
+function resolveTemplates(config, input) {
   if (input.isSubagent === true && config.options.applyToSubagents === false) {
-    return { template: undefined, source: 'subagent-skipped' }
+    return { templates: [], source: 'subagent-skipped' }
   }
   const workspace = workspaceRuleFor(config, input.cwd)
   if (workspace !== undefined && workspace.mode === 'off') {
-    return { template: undefined, source: 'workspace-off' }
+    return { templates: [], source: 'workspace-off' }
   }
   if (workspace !== undefined && workspace.mode === 'template') {
-    const template = templateById(config, workspace.templateId)
-    if (template !== undefined && template.enabled) return { template, source: 'workspace' }
+    const templates = selectedTemplates(config, workspace.templateIds)
+    if (templates.length > 0) return { templates, source: 'workspace' }
   }
   for (const rule of config.modelRules) {
     if (rule.enabled === false || !matchesRule(rule, input)) continue
     const template = templateById(config, rule.templateId)
-    if (template !== undefined && template.enabled) return { template, source: 'model' }
+    if (template !== undefined && template.enabled) return { templates: [template], source: 'model' }
   }
-  const fallback = templateById(config, config.globalTemplateId)
-  if (fallback !== undefined && fallback.enabled) return { template: fallback, source: 'global' }
-  return { template: undefined, source: 'none' }
+  const fallback = selectedTemplates(config, config.globalTemplateIds)
+  if (fallback.length > 0) return { templates: fallback, source: 'global' }
+  return { templates: [], source: 'none' }
+}
+
+/** Join the non-empty bodies of one selection into the injected text. */
+function joinBodies(templates) {
+  return templates
+    .map(template => template.text.trim())
+    .filter(body => body !== '')
+    .join('\n\n')
 }
 
 /**
@@ -460,17 +494,19 @@ export function apply(ctx) {
         if (assembled.size > INJECTION_LIMIT) assembled.delete(assembled.values().next().value)
         const route = routeOf(context)
         const config = readDocument()
-        const resolution = resolveTemplate(config, {
+        const resolution = resolveTemplates(config, {
           cwd: session.cwd,
           provider: route.provider,
           model: route.model,
           isSubagent: session.isSubagent,
         })
-        const body = resolution.template?.text.trim() ?? ''
+        const body = joinBodies(resolution.templates)
         if (body === '') return ''
         injections.set(session.id, {
-          templateId: resolution.template.id,
-          templateName: resolution.template.name,
+          templateId: resolution.templates[0].id,
+          templateName: resolution.templates.map(template => template.name).join(', '),
+          templateIds: resolution.templates.map(template => template.id),
+          templateNames: resolution.templates.map(template => template.name),
           source: resolution.source,
           model: route.model ?? null,
           at: Date.now(),
@@ -588,16 +624,18 @@ export function apply(ctx) {
 
   /** Resolve a hypothetical assembly, for the settings preview. */
   const preview = (input) => {
-    const resolution = resolveTemplate(readDocument(), {
+    const resolution = resolveTemplates(readDocument(), {
       cwd: text(input?.cwd) || undefined,
       provider: text(input?.provider) || undefined,
       model: text(input?.model) || undefined,
       isSubagent: input?.isSubagent === true,
     })
-    const body = resolution.template?.text ?? ''
+    const body = joinBodies(resolution.templates)
     return {
-      templateId: resolution.template?.id ?? null,
-      templateName: resolution.template?.name ?? null,
+      templateId: resolution.templates[0]?.id ?? null,
+      templateName: resolution.templates[0]?.name ?? null,
+      templateIds: resolution.templates.map(template => template.id),
+      templateNames: resolution.templates.map(template => template.name),
       source: resolution.source,
       injected: body.trim() !== '',
       text: body,
@@ -636,7 +674,13 @@ export function apply(ctx) {
       acknowledged: acknowledged.has(sessionId),
       showHint,
       suggested: showHint
-        ? { templateId: candidate.templateId, templateName: candidate.templateName, text: candidate.text }
+        ? {
+          templateId: candidate.templateId,
+          templateName: candidate.templateName,
+          templateIds: candidate.templateIds,
+          templateNames: candidate.templateNames,
+          text: candidate.text,
+        }
         : null,
     }
   }

@@ -10,7 +10,7 @@ The library ships with [Ponytail](https://github.com/DietrichGebert/ponytail) (M
 
 It arrives **ready to select, not active** — no session changes behavior until you pick it.
 
-- The prompt body is one template in the library, marked **Bundled**. Select it as the global default, pin it to a workspace, or match it by model.
+- The prompt body is one template in the library, marked **Bundled**. Select it as the global default, pin it to a workspace, or match it by model; any number of templates can be selected at the same level.
 - Its five companion skills — `ponytail-review`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`, `ponytail-help` — register in the skill catalog and load on demand. A switch in **Options** removes them.
 - Deleting the template is permanent; **Restore Ponytail** puts it back.
 
@@ -19,13 +19,13 @@ Provenance, refreshing from upstream, and the license: [docs/PONYTAIL.md](docs/P
 ## What it does
 
 - **Template library.** Any number of named templates, each with one inline body, created, edited, deleted, and previewed in Settings.
-- **Global default.** One template applies everywhere unless a narrower rule says otherwise.
-- **Per workspace.** Each registered workspace is either *follow global*, *do not inject*, or pinned to a named template. A rule matches the session's directory exactly, or the longest enclosing workspace path.
+- **Global default.** The selected templates apply everywhere unless a narrower rule says otherwise; several can be selected.
+- **Per workspace.** Each registered workspace is either *follow global*, *do not inject*, or pinned to a set of templates (multiple allowed). A rule matches the session's directory exactly, or the longest enclosing workspace path.
 - **Per model.** Rules match the model id (or the provider id) by *starts with*, *ends with*, or *contains*; the first matching rule in declared order wins.
 - **Subagents.** Every subagent is its own Session and Agent, so the same system-prompt section covers them. A switch can skip subagent sessions.
 - **Not-yet-applied sessions.** A session that started before a template applied gets a hint above the composer that inserts the body into the current message, or can be dismissed.
 
-Precedence is workspace rule → first matching model rule → global default.
+Precedence is workspace rule → first matching model rule → global default. When several templates are selected at the same level, their bodies are joined in library order with a blank line between them.
 
 ## Where the text lands
 

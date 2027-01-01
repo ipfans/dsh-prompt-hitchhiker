@@ -27,9 +27,9 @@ window.__ModuleLoader__.load({
       'title': 'Prompt templates',
       'intro': 'Named bodies injected into the system prompt, resolved per workspace and per model. An edit applies from the next assembled model step.',
       'section.templates': 'Templates',
-      'section.templates.hint': 'One inline body per template. The resolved template is inserted once per session, before any tool guidance.',
+      'section.templates.hint': 'One inline body per template. The resolved templates are inserted once per session, before any tool guidance.',
       'section.scope': 'Default and scope',
-      'section.scope.hint': 'A workspace rule wins over a model rule; a model rule wins over the global default.',
+      'section.scope.hint': 'A workspace rule wins over a model rule; a model rule wins over the global default. Select any number of templates; several are joined in library order.',
       'section.models': 'Model rules',
       'section.models.hint': 'The first enabled rule that matches the current model wins.',
       'section.options': 'Options',
@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
       'field.provider': 'Provider',
       'field.model': 'Model',
       'field.workspace': 'Workspace',
-      'field.defaultTemplate': 'Global default',
+      'field.defaultTemplate': 'Global default templates',
       'action.add': 'Add template',
       'action.addRule': 'Add model rule',
       'action.delete': 'Delete',
@@ -55,7 +55,8 @@ window.__ModuleLoader__.load({
       'action.dismiss': 'Dismiss',
       'scope.global': 'Follow global',
       'scope.off': 'Do not inject',
-      'scope.template': 'Use a template',
+      'scope.template': 'Use templates',
+      'multi.empty': 'No templates selected; resolution continues to model rules or the global default.',
       'position.contains': 'Contains',
       'position.prefix': 'Starts with',
       'position.suffix': 'Ends with',
@@ -87,7 +88,7 @@ window.__ModuleLoader__.load({
       'section.templates': '模板',
       'section.templates.hint': '每个模板一段正文；解析出的模板在每个会话中只插入一次，位置在工具指引之前。',
       'section.scope': '默认与范围',
-      'section.scope.hint': '工作区规则优先于模型规则；模型规则优先于全局默认。',
+      'section.scope.hint': '工作区规则优先于模型规则；模型规则优先于全局默认。可多选模板，同层多个模板按模板库顺序拼接注入。',
       'section.models': '模型规则',
       'section.models.hint': '第一条启用且匹配当前模型的规则生效。',
       'section.options': '选项',
@@ -101,7 +102,7 @@ window.__ModuleLoader__.load({
       'field.provider': '提供方',
       'field.model': '模型',
       'field.workspace': '工作区',
-      'field.defaultTemplate': '全局默认模板',
+      'field.defaultTemplate': '全局默认模板（可多选）',
       'action.add': '添加模板',
       'action.addRule': '添加模型规则',
       'action.delete': '删除',
@@ -113,7 +114,8 @@ window.__ModuleLoader__.load({
       'action.dismiss': '知道了',
       'scope.global': '跟随全局',
       'scope.off': '不注入',
-      'scope.template': '指定模板',
+      'scope.template': '指定模板（可多选）',
+      'multi.empty': '未勾选模板；会继续按模型规则或全局默认解析。',
       'position.contains': '包含',
       'position.prefix': '开头是',
       'position.suffix': '结尾是',
@@ -503,6 +505,21 @@ window.__ModuleLoader__.load({
         h('span', { style: { fontSize: 12.5, color: 'var(--dsw-alias-label-primary)' } }, props.label))
     }
 
+    /** Checkbox group for choosing any number of templates. */
+    function TemplatePicker(props) {
+      const selected = new Set(props.value ?? [])
+      if (props.options.length === 0) return h('p', { style: S.hint }, props.emptyLabel)
+      return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '7px 16px' } },
+        props.options.map(option => h(Checkbox, {
+          key: option.value,
+          checked: selected.has(option.value),
+          label: option.label,
+          onChange: checked => props.onChange(checked
+            ? [...selected, option.value]
+            : [...selected].filter(id => id !== option.value)),
+        })))
+    }
+
     function Button(props) {
       const disabled = props.disabled === true
       const base = props.variant === 'primary' ? S.primary : props.variant === 'danger' ? S.danger : S.button
@@ -591,11 +608,15 @@ window.__ModuleLoader__.load({
             onDelete: () => update(current => ({
               ...current,
               templates: dropAt(current.templates, index),
-              globalTemplateId: current.globalTemplateId === template.id ? null : current.globalTemplateId,
+              globalTemplateIds: current.globalTemplateIds.filter(id => id !== template.id),
               modelRules: current.modelRules.filter(rule => rule.templateId !== template.id),
-              workspaceRules: current.workspaceRules.map(rule => (
-                rule.templateId === template.id ? { path: rule.path, mode: 'global' } : rule
-              )),
+              workspaceRules: current.workspaceRules.map((rule) => {
+                if (rule.mode !== 'template' || !rule.templateIds.includes(template.id)) return rule
+                const templateIds = rule.templateIds.filter(id => id !== template.id)
+                return templateIds.length === 0
+                  ? { path: rule.path, mode: 'global' }
+                  : { path: rule.path, mode: 'template', templateIds }
+              }),
             })),
           })),
         h('div', { style: S.row },
@@ -612,7 +633,9 @@ window.__ModuleLoader__.load({
               return {
                 ...current,
                 templates: [...current.templates, created],
-                globalTemplateId: current.globalTemplateId ?? created.id,
+                globalTemplateIds: current.globalTemplateIds.length === 0
+                  ? [created.id]
+                  : current.globalTemplateIds,
               }
             }),
           })))
@@ -621,23 +644,27 @@ window.__ModuleLoader__.load({
     function ScopeSection(props) {
       const { config, workspaces, update, t } = props
       const templateOptions = config.templates.map(template => ({ value: template.id, label: template.name || template.id }))
-      const setWorkspace = (path, mode, templateId) => update((current) => {
+      const setWorkspace = (path, mode, templateIds) => update((current) => {
         const rest = current.workspaceRules.filter(rule => rule.path !== path)
         if (mode === 'global') return { ...current, workspaceRules: rest }
-        const entry = templateId === undefined || templateId === ''
+        const entry = mode === 'off'
           ? { path, mode }
-          : { path, mode, templateId }
+          : { path, mode, templateIds: templateIds ?? [] }
         return { ...current, workspaceRules: [...rest, entry] }
       })
 
       return h(Card, { title: t('section.scope'), hint: t('section.scope.hint') },
         h('div', { style: { ...S.column, gap: 4 } },
           h('span', { style: S.label }, t('field.defaultTemplate')),
-          h(Select, {
-            value: config.globalTemplateId ?? '',
-            options: [{ value: '', label: t('global.none') }, ...templateOptions],
-            onChange: value => update(current => ({ ...current, globalTemplateId: value === '' ? null : value })),
-          })),
+          h(TemplatePicker, {
+            options: templateOptions,
+            value: config.globalTemplateIds,
+            emptyLabel: t('empty.templates'),
+            onChange: value => update(current => ({ ...current, globalTemplateIds: value })),
+          }),
+          config.globalTemplateIds.length === 0
+            ? h('span', { style: S.meta }, t('global.none'))
+            : null),
         h('div', { style: S.divider }),
         h('div', { style: S.column },
           h('span', { style: S.label }, t('field.workspace')),
@@ -660,22 +687,26 @@ window.__ModuleLoader__.load({
                   ],
                   onChange: (value) => {
                     if (value === 'template') {
-                      setWorkspace(
-                        workspace.path,
-                        'template',
-                        rule?.templateId ?? config.globalTemplateId ?? config.templates[0]?.id ?? '',
-                      )
+                      const preferred = config.globalTemplateIds.length > 0
+                        ? config.globalTemplateIds
+                        : config.templates.filter(template => template.enabled).slice(0, 1).map(template => template.id)
+                      setWorkspace(workspace.path, 'template', preferred)
                       return
                     }
                     setWorkspace(workspace.path, value)
                   },
                 }),
                 mode === 'template'
-                  ? h(Select, {
-                    value: rule?.templateId ?? '',
-                    options: templateOptions,
-                    onChange: value => setWorkspace(workspace.path, 'template', value),
-                  })
+                  ? h('div', { style: { ...S.column, gap: 4, width: '100%' } },
+                    h(TemplatePicker, {
+                      options: templateOptions,
+                      value: rule?.templateIds ?? [],
+                      emptyLabel: t('empty.templates'),
+                      onChange: value => setWorkspace(workspace.path, 'template', value),
+                    }),
+                    (rule?.templateIds ?? []).length === 0
+                      ? h('span', { style: S.meta }, t('multi.empty'))
+                      : null)
                   : null)
             })))
     }
@@ -839,6 +870,9 @@ window.__ModuleLoader__.load({
         inputActions.setDraft(draft.trim() === '' ? body : `${body}\n\n${draft}`)
         acknowledge()
       }
+      const names = Array.isArray(status.suggested.templateNames)
+        ? status.suggested.templateNames.join(', ')
+        : status.suggested.templateName ?? ''
 
       return h('div', {
         style: {
@@ -855,7 +889,7 @@ window.__ModuleLoader__.load({
         },
       },
       h('div', { style: { fontSize: 12.5, fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } },
-        t('hint.title', { name: status.suggested.templateName ?? '' })),
+        t('hint.title', { name: names })),
       h('div', { style: { fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary)' } }, t('hint.body')),
       h('div', { style: { ...S.row, gap: 8 } },
         h(Button, { variant: 'primary', label: t('action.insert'), onClick: insert }),
